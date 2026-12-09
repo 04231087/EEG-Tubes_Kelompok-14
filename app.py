@@ -20,7 +20,41 @@ import streamlit as st
 from fuzzy import IN_MF, OUT_MF, OUT_NAMES, RULES, U, fuzzy_infer, rolling_ratio
 from pipeline import FEATURES, FS, TARGET, load_json, predict, split_segments
 
-ART = Path(os.environ.get("EEG_ARTIFACTS", Path(__file__).parent / "artifacts"))
+BASE = Path(__file__).parent
+KEY_FILES = ["final_config.json", "model_A_baseline.json", "final_model.keras", "eeg_eye_state.csv"]
+
+
+def find_artifacts():
+    """Cari folder hasil notebook di mana pun dalam repo: artifacts/, root, subfolder, atau di dalam file .zip."""
+    if os.environ.get("EEG_ARTIFACTS"):
+        return Path(os.environ["EEG_ARTIFACTS"]), "EEG_ARTIFACTS"
+    for cand in [BASE / "artifacts", BASE]:
+        if any((cand / k).exists() for k in KEY_FILES):
+            return cand, "folder"
+    skip = (".git", ".venv", "venv", "__pycache__", "site-packages")
+    for k in KEY_FILES:
+        hits = sorted((p for p in BASE.rglob(k) if not any(s in p.parts for s in skip)), key=lambda p: len(p.parts))
+        if hits:
+            return hits[0].parent, "folder"
+    import tempfile
+    import zipfile
+    for z in sorted(BASE.rglob("*.zip")):
+        try:
+            with zipfile.ZipFile(z) as zf:
+                if any(n.endswith(tuple(KEY_FILES)) for n in zf.namelist()):
+                    dest = Path(tempfile.gettempdir()) / f"eeg_art_{z.stem}"
+                    if not dest.exists():
+                        zf.extractall(dest)
+                    for k in KEY_FILES:
+                        hits = sorted(dest.rglob(k), key=lambda p: len(p.parts))
+                        if hits:
+                            return hits[0].parent, f"zip: {z.relative_to(BASE)}"
+        except zipfile.BadZipFile:
+            continue
+    return BASE / "artifacts", "tidak ditemukan"
+
+
+ART, ART_SRC = find_artifacts()
 STATE_COLOR = {"Awake": "#10b981", "Transition": "#f59e0b", "Drowsiness Indication": "#ef4444"}
 STATE_ICON = {"Awake": "😊", "Transition": "😐", "Drowsiness Indication": "😴"}
 PALETTE = ["#0f766e", "#6366f1", "#f59e0b", "#ef4444", "#0ea5e9", "#a855f7"]
@@ -198,7 +232,14 @@ cfg = J("final_config.json")
 info = J("run_info.json") or {}
 SPLIT = dict(mode=info.get("split_mode", "kronologis"), n_blocks=info.get("n_blocks", 10))
 st.sidebar.markdown("---")
-with st.sidebar.expander("Status artefak"):
+with st.sidebar.expander("Status artefak", expanded=ART_SRC == "tidak ditemukan"):
+    try:
+        st.caption(f"Folder dibaca: `{ART.relative_to(BASE) if ART.is_relative_to(BASE) else ART}` ({ART_SRC})")
+    except Exception:
+        st.caption(f"Folder dibaca: `{ART}`")
+    if ART_SRC == "tidak ditemukan":
+        top = sorted(p.name + ("/" if p.is_dir() else "") for p in BASE.iterdir() if not p.name.startswith("."))
+        st.caption("Isi repo yang terlihat oleh app: " + ", ".join(top))
     for f in ["final_model.keras", "final_config.json", "preprocessor.json", "eeg_eye_state.csv",
               *MODEL_FILES.values(), "model_E_fuzzy.json"]:
         st.write(("✅ " if (ART / f).exists() else "❌ ") + f)
